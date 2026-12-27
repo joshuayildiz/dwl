@@ -276,6 +276,7 @@ static void arrangelayer(Monitor *m, struct wl_list *list,
 static void arrangelayers(Monitor *m);
 static void axisnotify(struct wl_listener *listener, void *data);
 static void beginmove(Client *c);
+static struct wlr_output_mode *bestmode(struct wlr_output *wlr_output);
 static void buttonpress(struct wl_listener *listener, void *data);
 static void capturerequest(struct wl_listener *listener, void *data);
 static void chvt(const Arg *arg);
@@ -743,6 +744,26 @@ beginmove(Client *c)
 	grabcx = (int)round(cursor->x) - c->geom.x;
 	grabcy = (int)round(cursor->y) - c->geom.y;
 	wlr_cursor_set_xcursor(cursor, cursor_mgr, "all-scroll");
+}
+
+struct wlr_output_mode *
+bestmode(struct wlr_output *wlr_output)
+{
+	struct wlr_output_mode *mode;
+	struct wlr_output_mode *best;
+
+	best = wlr_output_preferred_mode(wlr_output);
+	if (!best)
+		return NULL;
+
+	wl_list_for_each(mode, &wlr_output->modes, link) {
+		if (mode->width != best->width || mode->height != best->height)
+			continue;
+		if (mode->refresh > best->refresh)
+			best = mode;
+	}
+
+	return best;
 }
 
 void
@@ -1304,10 +1325,14 @@ createmon(struct wl_listener *listener, void *data)
 	 * after, so keep outputs that were turned off disabled. */
 	if (!monoff(wlr_output)) {
 		if (!(state.committed & WLR_OUTPUT_STATE_MODE))
-			wlr_output_state_set_mode(&state, wlr_output_preferred_mode(wlr_output));
+			wlr_output_state_set_mode(&state, bestmode(wlr_output));
 		wlr_output_state_set_enabled(&state, 1);
 	}
-	wlr_output_commit_state(wlr_output, &state);
+	if (!wlr_output_commit_state(wlr_output, &state) && !monoff(wlr_output)) {
+		/* The kernel rejected the fastest mode. Use the preferred mode. */
+		wlr_output_state_set_mode(&state, wlr_output_preferred_mode(wlr_output));
+		wlr_output_commit_state(wlr_output, &state);
+	}
 	wlr_output_state_finish(&state);
 
 	wl_list_insert(&mons, &m->link);
@@ -2401,7 +2426,7 @@ outputmgrapplyortest(struct wlr_output_configuration_v1 *config, int test)
 		struct wlr_output_state *state = &states[i].base;
 		if (state->enabled && state->mode_type == WLR_OUTPUT_STATE_MODE_CUSTOM
 				&& !state->custom_mode.width && !state->custom_mode.height)
-			wlr_output_state_set_mode(state, wlr_output_preferred_mode(states[i].output));
+			wlr_output_state_set_mode(state, bestmode(states[i].output));
 	}
 
 	wlr_output_swapchain_manager_init(&swapchain_manager, backend);
@@ -2557,7 +2582,7 @@ powermgrsetmode(struct wl_listener *listener, void *data)
 	wlr_output_state_set_enabled(&state, event->mode);
 	/* The output was reconnected while off and was never modeset */
 	if (event->mode && !m->wlr_output->current_mode)
-		wlr_output_state_set_mode(&state, wlr_output_preferred_mode(m->wlr_output));
+		wlr_output_state_set_mode(&state, bestmode(m->wlr_output));
 	setmonoff(m->wlr_output, !event->mode);
 	wlr_output_commit_state(m->wlr_output, &state);
 
